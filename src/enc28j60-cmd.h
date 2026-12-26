@@ -207,6 +207,9 @@
 // EIE: Transmit enable
 #define TXIE 0x8
 
+// EIE: Transmit error enable
+#define TXERIE 0x2
+
 // EIE: Receive error enable
 #define RXERIE 0x1
 
@@ -218,6 +221,9 @@
 
 // EIR: Transmit flag
 #define TXIF 0x8
+
+// EIR: Transmit error flag
+#define TXERIF 0x2
 
 // EIR: Receive error flag
 #define RXERIF 0x1
@@ -248,6 +254,9 @@
 
 // ECON1: Transmit request to send
 #define TXRTS 0x8
+
+// ECON1: Transmit logic reset
+#define TXRST 0x80
 
 // ECON2: Packet Decrement
 #define PKTDEC 0x40

@@ -134,7 +134,11 @@ static void driver_task(void *params)
                 FreeRTOS_NetworkDown(dd->iface);
             }
 
-            if (enc28j60_irq_is_tx(flags)) {
+            // TXIF is a finished transmit. TXERIF is an abort, which can
+            // leave TXRTS stuck until the next TXRST. Either way this
+            // frame is done; the next transmit resets the MAC logic.
+            if ((enc28j60_irq_is_tx(flags) || enc28j60_irq_is_tx_err(flags)) &&
+                in_progress_frame_id != ENC28J60_INVALID_FRAME_ID) {
                 enc28j60_frame_tx_confirm(dd->drv, in_progress_frame_id);
                 in_progress_frame_id = ENC28J60_INVALID_FRAME_ID;
             }

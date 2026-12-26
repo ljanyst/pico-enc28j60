@@ -75,6 +75,9 @@ bool enc28j60_irq_is_link(uint8_t flags);
 //! Check if the interrupt is the transmit interrupt
 bool enc28j60_irq_is_tx(uint8_t flags);
 
+//! Check if the interrupt is the transmit error interrupt
+bool enc28j60_irq_is_tx_err(uint8_t flags);
+
 //! Check if the interrupt is the receive interrupt
 bool enc28j60_irq_is_rx(uint8_t flags);
 

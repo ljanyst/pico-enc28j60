@@ -220,7 +220,8 @@ static void initialize_enc28j60(enc28j60 *eth, enc28j60_config *cfg)
     if (cfg->irq_cb) {
         reg_write_p_blk(eth, PHIE, PGEIE | PLNKIE);
         reg_write_blk(eth, EIR, 0);
-        reg_write_blk(eth, EIE, INTIE | PKTIE | LINKIE | TXIE | RXERIE);
+        reg_write_blk(eth, EIE,
+                      INTIE | PKTIE | LINKIE | TXIE | TXERIE | RXERIE);
     }
 
     // Enable the receiver
@@ -301,6 +302,11 @@ bool enc28j60_irq_is_link(uint8_t flags)
 bool enc28j60_irq_is_tx(uint8_t flags)
 {
     return flags & TXIF;
+}
+
+bool enc28j60_irq_is_tx_err(uint8_t flags)
+{
+    return flags & TXERIF;
 }
 
 bool enc28j60_irq_is_rx(uint8_t flags)
@@ -448,6 +454,24 @@ uint32_t enc28j60_frame_upload_blk(enc28j60 *eth, size_t size, const void *data)
 #define TX_START(X) (X >> 16)
 #define TX_END(X) (X & 0xffff)
 
+// Errata: in half duplex a collision abort can leave TXRTS set forever.
+// Pulse TXRST before every transmit. Clearing TXRST may set TXERIF.
+static void tx_logic_reset(enc28j60 *eth)
+{
+    enc28j60_cmd_buf_encode_cmd(eth, BFC_CMD(ECON1, TXRTS), NULL);
+    enc28j60_cmd_buf_encode_cmd(eth, BFS_CMD(ECON1, TXRST), NULL);
+    enc28j60_cmd_buf_encode_cmd(eth, BFC_CMD(ECON1, TXRST), NULL);
+    enc28j60_cmd_buf_encode_cmd(eth, BFC_CMD(EIR, TXERIF | TXIF), NULL);
+}
+
+static void tx_logic_reset_blk(enc28j60 *eth)
+{
+    reg_bits_clear_blk(eth, ECON1, TXRTS);
+    reg_bits_set_blk(eth, ECON1, TXRST);
+    reg_bits_clear_blk(eth, ECON1, TXRST);
+    reg_bits_clear_blk(eth, EIR, TXERIF | TXIF);
+}
+
 void enc28j60_frame_tx(enc28j60 *eth, uint32_t frame_id)
 {
     // Section 7.1 of the datasheet
@@ -455,6 +479,7 @@ void enc28j60_frame_tx(enc28j60 *eth, uint32_t frame_id)
     uint16_t end = TX_END(frame_id);
 
     enc28j60_cmd_buf_reset(eth);
+    tx_logic_reset(eth);
 
     // Set the pointers
     enc28j60_cmd_buf_encode_cmd(eth, BFC_CMD(ECON1, 0x3), NULL);
@@ -476,6 +501,7 @@ void enc28j60_frame_tx_blk(enc28j60 *eth, uint32_t frame_id)
 
     // Start of the packet
     bank_set_blk(eth, 0);
+    tx_logic_reset_blk(eth);
     reg_write_blk(eth, ETXSTL, start);
     reg_write_blk(eth, ETXSTH, start >> 8);
 
