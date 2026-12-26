@@ -216,7 +216,7 @@ BaseType_t enc28j60_freertos_initialize(struct xNetworkInterface *pxDescriptor)
 
     char *task_name = malloc(32);
     snprintf(task_name, 32, "ENC28J60 task for %s", pxDescriptor->pcName);
-    xTaskCreate(driver_task, task_name, 1024, dd, 4, &dd->task);
+    xTaskCreate(driver_task, task_name, 128, dd, 4, &dd->task);
 
     enc28j60_config *eth_cfg = pxDescriptor->pvArgument;
     eth_cfg->irq_cb = irq_handler;
