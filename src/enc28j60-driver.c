@@ -148,9 +148,11 @@ static void initialize_enc28j60(enc28j60 *eth, enc28j60_config *cfg)
     reg_write_blk(eth, ERXNDL, rx_sz);
     reg_write_blk(eth, ERXNDH, rx_sz >> 8);
 
-    // The initial value of the receive read pointer must be the same as ERXST
-    reg_write_blk(eth, ERXRDPTL, 0);
-    reg_write_blk(eth, ERXRDPTH, 0);
+    // Errata: an even ERXRDPT corrupts the circular receive buffer. ERXND is
+    // odd. Leaving the read pointer there marks the buffer empty while the
+    // write pointer still sits at ERXST.
+    reg_write_blk(eth, ERXRDPTL, rx_sz);
+    reg_write_blk(eth, ERXRDPTH, rx_sz >> 8);
 
     // Read pointer to the beginning of the receive buffer
     reg_write_blk(eth, ERDPTL, 0);
@@ -525,10 +527,22 @@ uint32_t enc28j60_frame_rx_info_blk(enc28j60 *eth)
     return ret;
 }
 
+// Errata: ERXRDPT must be odd. The next-packet pointer is always even.
+// ERXST is 0 and ERXND (rx_size - 1) is odd, so the result is odd.
+static uint16_t errata_erxrdpt(const enc28j60 *eth, uint16_t next_packet)
+{
+    uint16_t rx_end = eth->cfg->rx_size - 1;
+    if (next_packet == 0 || next_packet > rx_end) {
+        return rx_end;
+    }
+    return (uint16_t)(next_packet - 1);
+}
+
 void enc28j60_frame_rx(enc28j60 *eth, uint32_t rx_info, void *buffer)
 {
     uint16_t size = ENC28J60_RX_SIZE(rx_info);
     uint16_t next_packet = ENC28J60_RX_NEXT(rx_info);
+    uint16_t erxrdpt = errata_erxrdpt(eth, next_packet);
 
     enc28j60_cmd_buf_reset(eth);
     enc28j60_cmd_buf_set_rx_ptr(eth, size, buffer);
@@ -547,8 +561,8 @@ void enc28j60_frame_rx(enc28j60 *eth, uint32_t rx_info, void *buffer)
     enc28j60_cmd_buf_encode_cmd(eth, BFC_CMD(ECON1, 0x3), NULL);
 
     // RX read pointer
-    enc28j60_cmd_buf_encode_cmd(eth, WCR_CMD(ERXRDPTL, next_packet), NULL);
-    enc28j60_cmd_buf_encode_cmd(eth, WCR_CMD(ERXRDPTH, next_packet >> 8), NULL);
+    enc28j60_cmd_buf_encode_cmd(eth, WCR_CMD(ERXRDPTL, erxrdpt), NULL);
+    enc28j60_cmd_buf_encode_cmd(eth, WCR_CMD(ERXRDPTH, erxrdpt >> 8), NULL);
 
     // RBM read pointer
     enc28j60_cmd_buf_encode_cmd(eth, WCR_CMD(ERDPTL, next_packet), NULL);
@@ -564,6 +578,7 @@ void enc28j60_frame_rx_blk(enc28j60 *eth, uint32_t rx_info, void *buffer)
 {
     uint16_t size = ENC28J60_RX_SIZE(rx_info);
     uint16_t next_packet = ENC28J60_RX_NEXT(rx_info);
+    uint16_t erxrdpt = errata_erxrdpt(eth, next_packet);
 
     uint8_t *ptr = buffer;
     size_t remaining = size;
@@ -581,8 +596,8 @@ void enc28j60_frame_rx_blk(enc28j60 *eth, uint32_t rx_info, void *buffer)
     bank_set_blk(eth, 0);
 
     // RX read pointer
-    reg_write_blk(eth, ERXRDPTL, next_packet);
-    reg_write_blk(eth, ERXRDPTH, next_packet >> 8);
+    reg_write_blk(eth, ERXRDPTL, erxrdpt);
+    reg_write_blk(eth, ERXRDPTH, erxrdpt >> 8);
 
     // RBM read pointer
     reg_write_blk(eth, ERDPTL, next_packet);
@@ -595,14 +610,15 @@ void enc28j60_frame_rx_blk(enc28j60 *eth, uint32_t rx_info, void *buffer)
 void enc28j60_frame_discard(enc28j60 *eth, uint32_t rx_info)
 {
     uint16_t next_packet = ENC28J60_RX_NEXT(rx_info);
+    uint16_t erxrdpt = errata_erxrdpt(eth, next_packet);
 
     enc28j60_cmd_buf_reset(eth);
     // Register bank 0
     enc28j60_cmd_buf_encode_cmd(eth, BFC_CMD(ECON1, 0x3), NULL);
 
     // RX read pointer
-    enc28j60_cmd_buf_encode_cmd(eth, WCR_CMD(ERXRDPTL, next_packet), NULL);
-    enc28j60_cmd_buf_encode_cmd(eth, WCR_CMD(ERXRDPTH, next_packet >> 8), NULL);
+    enc28j60_cmd_buf_encode_cmd(eth, WCR_CMD(ERXRDPTL, erxrdpt), NULL);
+    enc28j60_cmd_buf_encode_cmd(eth, WCR_CMD(ERXRDPTH, erxrdpt >> 8), NULL);
 
     // RBM read pointer
     enc28j60_cmd_buf_encode_cmd(eth, WCR_CMD(ERDPTL, next_packet), NULL);
@@ -617,13 +633,14 @@ void enc28j60_frame_discard(enc28j60 *eth, uint32_t rx_info)
 void enc28j60_frame_discard_blk(enc28j60 *eth, uint32_t rx_info)
 {
     uint16_t next_packet = ENC28J60_RX_NEXT(rx_info);
+    uint16_t erxrdpt = errata_erxrdpt(eth, next_packet);
 
     // Register bank 0
     bank_set_blk(eth, 0);
 
     // RX read pointer
-    reg_write_blk(eth, ERXRDPTL, next_packet);
-    reg_write_blk(eth, ERXRDPTH, next_packet >> 8);
+    reg_write_blk(eth, ERXRDPTL, erxrdpt);
+    reg_write_blk(eth, ERXRDPTH, erxrdpt >> 8);
 
     // RBM read pointer
     reg_write_blk(eth, ERDPTL, next_packet);
