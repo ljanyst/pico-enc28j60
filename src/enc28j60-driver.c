@@ -331,6 +331,16 @@ uint8_t enc28j60_irq_flags(enc28j60 *eth)
     return flags;
 }
 
+bool enc28j60_tx_busy(enc28j60 *eth)
+{
+    uint8_t econ1 = 0;
+    enc28j60_cmd_buf_reset(eth);
+    enc28j60_cmd_buf_encode_cmd(eth, RCR_E_CMD(ECON1), NULL);
+    enc28j60_cmd_buf_execute(eth);
+    enc28j60_cmd_buf_decode_rcr(eth, true, &econ1);
+    return econ1 & TXRTS;
+}
+
 void enc28j60_irq_ack(enc28j60 *eth, uint8_t flags)
 {
     // If the interrupt was a link interrupt, ack it directly in the PHY
@@ -470,6 +480,13 @@ static void tx_logic_reset_blk(enc28j60 *eth)
     reg_bits_set_blk(eth, ECON1, TXRST);
     reg_bits_clear_blk(eth, ECON1, TXRST);
     reg_bits_clear_blk(eth, EIR, TXERIF | TXIF);
+}
+
+void enc28j60_tx_cancel(enc28j60 *eth)
+{
+    enc28j60_cmd_buf_reset(eth);
+    tx_logic_reset(eth);
+    enc28j60_cmd_buf_execute(eth);
 }
 
 void enc28j60_frame_tx(enc28j60 *eth, uint32_t frame_id)

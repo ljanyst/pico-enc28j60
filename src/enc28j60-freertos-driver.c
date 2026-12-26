@@ -28,6 +28,14 @@ typedef struct {
 #define IRQ_NOTIFICATION 0x1
 #define TX_NOTIFICATION 0x2
 
+// The GPIO interrupt is falling-edge. INT is level-low, so an event that
+// arrives while the pin is already low produces no edge. Poll as a backstop.
+#define NIC_POLL_TICKS pdMS_TO_TICKS(10)
+
+// A full frame at 10 Mbit/s is about a millisecond. Longer than this with
+// TXRTS still set means the half-duplex transmit logic has stalled.
+#define TX_STALL_TICKS pdMS_TO_TICKS(50)
+
 static void __time_critical_func(irq_handler)(void *data)
 {
     driver_data *dd = data;
@@ -46,9 +54,10 @@ static NetworkBufferDescriptor_t *select_frame(driver_data *dd, bool want_frame)
 
     while (true) {
         uint32_t val;
-        BaseType_t ret = xTaskNotifyWaitIndexed(0, 0, 0xffffffff, &val, 1000);
+        BaseType_t ret =
+            xTaskNotifyWaitIndexed(0, 0, 0xffffffff, &val, NIC_POLL_TICKS);
         if (ret == pdFAIL) {
-            continue;
+            return NULL;
         }
 
         if (val & IRQ_NOTIFICATION) {
@@ -108,55 +117,68 @@ static void rx_frame(driver_data *dd)
     }
 }
 
+static void finish_tx(driver_data *dd, uint32_t *in_progress)
+{
+    enc28j60_frame_tx_confirm(dd->drv, *in_progress);
+    *in_progress = ENC28J60_INVALID_FRAME_ID;
+}
+
+static void service_nic(driver_data *dd, uint32_t *in_progress,
+                        TickType_t tx_started)
+{
+    // The task is created before enc28j60_init stores the device pointer.
+    if (!dd->drv) {
+        return;
+    }
+
+    uint8_t flags = enc28j60_irq_flags(dd->drv);
+    if (enc28j60_irq_is_link(flags)) {
+        // These events are exceptional, so we don't care if we block
+        // the CPU
+        dd->link_up = enc28j60_link_status_blk(dd->drv);
+
+        // We trigger this on any link status change because there is no
+        // way to signal that link is up. Re-initialization begins
+        // immediately after a link down event.
+        FreeRTOS_NetworkDown(dd->iface);
+    }
+
+    // Hardware clears TXRTS when a frame is sent or aborted. A stall
+    // leaves it set. The completion interrupt is easy to miss: TXRST
+    // already dropped INT, and a pending receive holds it low, so the
+    // falling edge of TXIF never happens.
+    if (*in_progress != ENC28J60_INVALID_FRAME_ID) {
+        bool stalled = (xTaskGetTickCount() - tx_started) > TX_STALL_TICKS;
+        if (!enc28j60_tx_busy(dd->drv)) {
+            finish_tx(dd, in_progress);
+        } else if (stalled) {
+            enc28j60_tx_cancel(dd->drv);
+            finish_tx(dd, in_progress);
+        }
+    }
+
+    // PKTIF does not reliably track the packet count, and it holds INT
+    // low while it reads as set. Take every buffered frame.
+    uint8_t count = enc28j60_rx_count(dd->drv);
+    for (uint8_t i = 0; i < count; ++i) {
+        rx_frame(dd);
+    }
+
+    enc28j60_irq_ack(dd->drv, flags);
+}
+
 static void driver_task(void *params)
 {
     driver_data *dd = params;
     NetworkBufferDescriptor_t *tx_frame = NULL;
     uint32_t tx_frame_id = ENC28J60_INVALID_FRAME_ID;
     uint32_t in_progress_frame_id = ENC28J60_INVALID_FRAME_ID;
+    TickType_t tx_started = 0;
 
     while (1) {
-        bool rx_ready = false;
         NetworkBufferDescriptor_t *tx_frame_new = NULL;
         tx_frame_new = select_frame(dd, tx_frame == NULL && dd->link_up);
-
-        // If we didn't get a frame here, we were woken up because of an IRQ
-        if (!tx_frame_new) {
-            uint8_t flags = enc28j60_irq_flags(dd->drv);
-            if (enc28j60_irq_is_link(flags)) {
-                // These events are exceptional, so we don't care if we block
-                // the CPU
-                dd->link_up = enc28j60_link_status_blk(dd->drv);
-
-                // We trigger this on any link status change because there is no
-                // way to signal that link is up. Re-initialization begins
-                // immediately after a link down event.
-                FreeRTOS_NetworkDown(dd->iface);
-            }
-
-            // TXIF is a finished transmit. TXERIF is an abort, which can
-            // leave TXRTS stuck until the next TXRST. Either way this
-            // frame is done; the next transmit resets the MAC logic.
-            if ((enc28j60_irq_is_tx(flags) || enc28j60_irq_is_tx_err(flags)) &&
-                in_progress_frame_id != ENC28J60_INVALID_FRAME_ID) {
-                enc28j60_frame_tx_confirm(dd->drv, in_progress_frame_id);
-                in_progress_frame_id = ENC28J60_INVALID_FRAME_ID;
-            }
-
-            if (enc28j60_irq_is_rx(flags)) {
-                rx_frame(dd);
-            }
-
-            // The receive buffer is clogged, drain it
-            if (enc28j60_irq_is_rx_err(flags)) {
-                uint8_t count = enc28j60_rx_count(dd->drv);
-                for (int i = 0; i < count; ++i) {
-                    rx_frame(dd);
-                }
-            }
-
-            enc28j60_irq_ack(dd->drv, flags);
-        }
+        service_nic(dd, &in_progress_frame_id, tx_started);
 
         // We have a frame a new frame
         if (tx_frame_new) {
@@ -181,6 +203,7 @@ static void driver_task(void *params)
             tx_frame = NULL;
             in_progress_frame_id = tx_frame_id;
             tx_frame_id = ENC28J60_INVALID_FRAME_ID;
+            tx_started = xTaskGetTickCount();
         }
     }
 }

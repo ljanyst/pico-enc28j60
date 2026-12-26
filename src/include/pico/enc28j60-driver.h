@@ -90,6 +90,12 @@ uint8_t enc28j60_irq_flags(enc28j60 *eth);
 //! Acknowledge and enable the interrupt
 void enc28j60_irq_ack(enc28j60 *eth, uint8_t flags);
 
+//! True while TXRTS is set
+bool enc28j60_tx_busy(enc28j60 *eth);
+
+//! Abort a transmission and reset the transmit logic
+void enc28j60_tx_cancel(enc28j60 *eth);
+
 #define ENC28J60_INVALID_FRAME_ID 0xffffffff
 
 //! Upload a frame
